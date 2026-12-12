@@ -635,6 +635,16 @@ function runZip(files: Record<string, string>): Promise<Uint8Array> {
 
 /* ---------------- QR + subscription ---------------- */
 
+const qrDialog = $<HTMLDialogElement>('qr-dialog');
+
+/* A connection link is a secret: once the dialog goes away, the QR and the
+   name must not linger in the page. This is the one wipe every close path uses,
+   and it is idempotent by design. */
+function clearQrDialog(): void {
+  $('qr-box').replaceChildren();
+  $('qr-name').textContent = '';
+}
+
 function showQr(config: ConfigItem): void {
   if (!config.uri) return;
   const box = $('qr-box');
@@ -642,9 +652,13 @@ function showQr(config: ConfigItem): void {
   box.replaceChildren();
   try { box.append(qrSvg(config.uri)); }
   catch { box.append(h('p', 'error-text', t('این لینک برای کد QR بیش از حد طولانی است؛ از کپی یا دانلود استفاده کن.'))); }
-  $<HTMLDialogElement>('qr-dialog').showModal();
+  qrDialog.showModal();
 }
-$<HTMLDialogElement>('qr-dialog').addEventListener('close', () => { $('qr-box').replaceChildren(); $('qr-name').textContent = ''; });
+qrDialog.addEventListener('close', clearQrDialog);
+/* Native Escape handling is not guaranteed in every embedded browser: wipe the
+   QR and close the dialog explicitly, synchronously, so the secret can never
+   be left on screen. */
+qrDialog.addEventListener('cancel', () => { clearQrDialog(); qrDialog.close(); });
 
 /** Plain Base64 of newline-separated links: the de-facto subscription format every client imports. */
 function subscriptionText(): string {
@@ -771,6 +785,13 @@ window.addEventListener('drop', event => {
 document.addEventListener('keydown', event => {
   const target = event.target as HTMLElement | null;
   const typing = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+  if (event.key === 'Escape' && qrDialog.hasAttribute('open')) {
+    // The QR holds a connection secret. Close the dialog and wipe the QR now,
+    // synchronously — whatever the browser did or did not do natively with Escape.
+    clearQrDialog();
+    qrDialog.close();
+    return;
+  }
   if (event.key === '/' && !typing && !$('results-toolbar').hidden) {
     event.preventDefault(); $<HTMLInputElement>('search-input').focus();
   } else if (event.key === 'Escape' && target === $('search-input')) {
