@@ -15,3 +15,26 @@ release/
 *.tgz
 .vscode/
 .idea/
+
+# ---- keys, tokens and real configs must never reach git (see SECURITY.md) ----
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.ppk
+id_rsa*
+id_ed25519*
+id_ecdsa*
+.npmrc
+.netrc
+secrets/
+signing/
+# Real VPN config files are private data. Only the synthetic fixtures are tracked.
+*.npvt
+*.npvs
+*.npvo
+!tests/fixtures/*.npvt
+!tests/fixtures/*.npvs
+!tests/fixtures/*.npvo

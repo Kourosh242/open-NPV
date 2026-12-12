@@ -8,6 +8,15 @@ const types: Record<number, Protocol> = { 1: 'vmess', 3: 'ss', 5: 'vless', 6: 't
 const knownFlat = new Set(('configType server serverPort port password method network security sni host path headerType seed serviceName mode authority fingerPrint fingerprint alpn insecure tlsAllowInsecure publicKey shortId spiderX flow alterId encryption remarks name address quicSecurity key xhttpMode xhttpExtra mldsa65Verify pqv ech pcs vcn fm finalmask').split(' '));
 const rawOnly = 'تبدیل بدون اتلاف به لینک ممکن نیست؛ JSON کاملِ بازیابی‌شده را نگه دارید.';
 
+/**
+ * Identity of a result row. Rows with a share link are unique by link. Rows
+ * without one (raw-only) must also differ by name: several unsupported
+ * outbounds of one file share the same root JSON and would otherwise collapse.
+ */
+export function dedupeKey(item: ConfigItem): string {
+  return item.uri || `${item.name}\u0000${JSON.stringify(item.raw)}`;
+}
+
 function flatMap(value: JsonObject): Flat {
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, typeof v === 'object' && v !== null ? JSON.stringify(v) : str(v)]));
 }
@@ -77,8 +86,42 @@ function streamEntries(p: Flat, protocol: Protocol): Array<[string, string | und
   return entries;
 }
 
+/** SIP002: AEAD-2022 ciphers must use percent-encoded plain userinfo, older ciphers use Base64URL. */
+function ssURI(method: string, password: string, end: { host: string; port: number }, name: string): string {
+  const user = method.toLowerCase().startsWith('2022-')
+    ? `${encodeURIComponent(method)}:${encodeURIComponent(password)}`
+    : base64(new TextEncoder().encode(`${method}:${password}`), true);
+  return `ss://${user}@${hostPort(end.host, end.port)}${fragment(name)}`;
+}
+function parseSs(uri: string): { method: string; password: string; host: string; port: number } {
+  const bad = () => new DecodeError('FORMAT', 'لینک Shadowsocks معتبر نیست.');
+  const body = uri.slice(5).split('#')[0]!;
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let credentials: string, hostPart: string;
+  try {
+    const at = body.lastIndexOf('@');
+    if (at >= 0) {
+      const userinfo = body.slice(0, at);
+      credentials = userinfo.includes(':') ? decodeURIComponent(userinfo) : decoder.decode(unbase64(userinfo));
+      hostPart = body.slice(at + 1);
+    } else {
+      // Legacy form: the whole "method:password@host:port" is Base64.
+      const decoded = decoder.decode(unbase64(body));
+      const split = decoded.lastIndexOf('@');
+      if (split <= 0) throw bad();
+      credentials = decoded.slice(0, split); hostPart = decoded.slice(split + 1);
+    }
+  } catch (error) { throw error instanceof DecodeError ? error : bad(); }
+  const colon = credentials.indexOf(':');
+  ensure(colon > 0 && colon < credentials.length - 1, 'FORMAT', 'لینک Shadowsocks معتبر نیست.');
+  const end = endpoint({ address: hostPart.split(/[/?]/)[0]! });
+  return { method: credentials.slice(0, colon), password: credentials.slice(colon + 1), host: end.host, port: end.port };
+}
+
 function vmessURI(p: Flat, end: { host: string; port: number }, name: string): string {
-  const network = (p.network || 'tcp').toLowerCase();
+  const rawNetwork = (p.network || 'tcp').toLowerCase();
+  // The legacy VMess link vocabulary has no "raw" or "http": clients expect tcp / h2.
+  const network = rawNetwork === 'raw' ? 'tcp' : rawNetwork === 'http' ? 'h2' : rawNetwork;
   let headerType = p.headerType || 'none', path = p.path || '', host = p.host || '';
   if (network === 'kcp') path ||= p.seed || '';
   if (network === 'grpc') { headerType = p.mode || 'gun'; path ||= p.serviceName || ''; host ||= p.authority || ''; }
@@ -115,8 +158,12 @@ function flatConfiguration(profile: JsonObject, raw: Json, wrapperName = '', add
     } else if (protocol === 'vmess') item.uri = vmessURI(p, end, name);
     else {
       ensure(!!p.method && !p.method.includes(':'), 'FORMAT', 'روش رمزنگاری Shadowsocks معتبر نیست.');
-      ensure(!p.network && !p.security, 'UNSUPPORTED', 'لینک Shadowsocks تنظیمات انتقال اضافی را حمل نمی‌کند.');
-      item.uri = `ss://${base64(new TextEncoder().encode(`${p.method}:${p.password}`), true)}@${hostPort(end.host, end.port)}${fragment(name)}`;
+      // Xray exports often spell out the defaults ("tcp" / "none"); only real extras are unsupported.
+      const plainNetwork = !p.network || ['tcp', 'raw'].includes(p.network.toLowerCase());
+      const plainSecurity = !p.security || p.security.toLowerCase() === 'none';
+      const plainHeader = !p.headerType || p.headerType.toLowerCase() === 'none';
+      ensure(plainNetwork && plainSecurity && plainHeader, 'UNSUPPORTED', 'لینک Shadowsocks تنظیمات انتقال اضافی را حمل نمی‌کند.');
+      item.uri = ssURI(p.method, p.password, end, name);
     }
     validateShareUri(item.uri);
   } catch (error) {
@@ -124,7 +171,11 @@ function flatConfiguration(profile: JsonObject, raw: Json, wrapperName = '', add
   }
   const extras = Object.entries(p).filter(([k, v]) => !knownFlat.has(k) && v !== '' && v !== 'false' && v !== '0' && v !== 'null' && v !== '{}' && v !== '[]');
   if (extras.length) item.warnings.push('برخی فیلدهای مخصوص برنامه فقط در JSON کامل حفظ شده‌اند.');
-  if (allowInsecure(p) && p.security === 'tls') item.warnings.push('در کانفیگ اصلی، اعتبارسنجی گواهی TLS غیرفعال است؛ ابزار این تنظیم را تغییر نمی‌دهد.');
+  if (allowInsecure(p) && p.security === 'tls') {
+    item.warnings.push('در کانفیگ اصلی، اعتبارسنجی گواهی TLS غیرفعال است؛ ابزار این تنظیم را تغییر نمی‌دهد.');
+    item.warnings.push('گزینهٔ allowInsecure در Xray نسخهٔ ۲۶ به بعد و کلاینت‌های جدید حذف شده است؛ ممکن است این لینک وصل نشود. به‌جای آن از اثرانگشت گواهی (pcs) استفاده کنید.');
+  }
+  if ((p.network || '').toLowerCase() === 'kcp' && p.seed) item.warnings.push('پارامتر seed در mKCP در Xray نسخهٔ ۲۶ به بعد پذیرفته نمی‌شود؛ این لینک روی هستهٔ جدید ممکن است کار نکند.');
   item.warnings = unique(item.warnings);
   return item;
 }
@@ -232,14 +283,7 @@ export function validateShareUri(uri: string): Protocol {
     ensure(object(value) && !!str(value.add) && !!str(value.id), 'FORMAT', 'لینک VMess معتبر نیست.');
     port(value.port);
   } else if (protocol === 'ss') {
-    const body = uri.slice(5).split('#')[0]!;
-    const at = body.lastIndexOf('@');
-    const decoded = at >= 0 ? `${new TextDecoder().decode(unbase64(body.slice(0, at)))}@${body.slice(at + 1)}` : new TextDecoder().decode(unbase64(body));
-    const split = decoded.lastIndexOf('@');
-    ensure(split > 0 && decoded.slice(0, split).includes(':'), 'FORMAT', 'لینک Shadowsocks معتبر نیست.');
-    const target = decoded.slice(split + 1).split('/')[0]!;
-    const end = endpoint({ address: target });
-    void end;
+    parseSs(uri);
   } else {
     let url: URL;
     try { url = new URL(uri); } catch { throw new DecodeError('FORMAT', 'لینک اشتراک معتبر نیست.'); }
@@ -260,16 +304,9 @@ export function uriConfiguration(uri: string): ConfigItem {
   } else if (protocol === 'ss') {
     // ss URLs are not standard authorities; recover the endpoint the same way the validator does.
     try {
-      const body = uri.slice(5).split('#')[0]!;
-      const at = body.lastIndexOf('@');
-      const decoded = new TextDecoder().decode(unbase64(at >= 0 ? body.slice(0, at) : body));
-      const full = at >= 0 ? `${decoded}@${body.slice(at + 1)}` : decoded;
-      const split = full.lastIndexOf('@');
-      if (split > 0) {
-        const end = endpoint({ address: full.slice(split + 1).split('/')[0]! });
-        item.host = end.host;
-        item.port = end.port;
-      }
+      const parsed = parseSs(uri);
+      item.host = parsed.host;
+      item.port = parsed.port;
     } catch { /* the link remains usable even if the endpoint cannot be shown */ }
     const hashIndex = uri.indexOf('#');
     if (hashIndex >= 0) {
@@ -292,7 +329,7 @@ export function extractConfigurations(root: Json): ConfigItem[] {
   const seen = new Set<string>();
   let visited = 0;
   const add = (item: ConfigItem) => {
-    const key = item.uri || JSON.stringify(item.raw);
+    const key = dedupeKey(item);
     if (!seen.has(key)) { seen.add(key); items.push(item); }
     ensure(items.length <= MAX_CONFIGS, 'LIMIT', 'تعداد کانفیگ‌ها از حد مجاز بیشتر است.');
   };
@@ -328,7 +365,14 @@ export function extractConfigurations(root: Json): ConfigItem[] {
       add(flatConfiguration(value, value)); continue;
     }
     if (object(value.sshConfig)) { add({ name: str(value.name) || 'SSH', protocol: 'ssh', raw: value, warnings: ['SSH لینک اشتراک استاندارد ندارد؛ تنظیمات خام حفظ شده است.'] }); continue; }
-    if (typeof value.v2rayJson === 'string') { stack.push(parseJson(value.v2rayJson)); continue; }
+    if (typeof value.v2rayJson === 'string') {
+      try { stack.push(parseJson(value.v2rayJson)); }
+      catch (error) {
+        if (!(error instanceof DecodeError) || error.code === 'LIMIT') throw error;
+        add({ name: str(value.name) || str(value.remarks) || 'دادهٔ بازیابی‌شده', protocol: 'other', raw: value, warnings: ['فیلد v2rayJson یک JSON معتبر نبود و فقط به‌صورت خام حفظ شد؛ بقیهٔ کانفیگ‌ها سالم استخراج شدند.'] });
+      }
+      continue;
+    }
     if (object(value.v2rayJson)) { stack.push(value.v2rayJson); continue; }
     const children = Object.entries(value).filter(([, child]) => typeof child === 'object' && child !== null || typeof child === 'string' && /^(vless|vmess|trojan|ss):\/\//i.test(child));
     if (children.length) { for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]![1]); }

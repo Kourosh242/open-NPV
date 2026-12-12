@@ -482,3 +482,20 @@ dialog strong { color: var(--text); }
   .site-header, .hero, .input-column, .results-toolbar, .mobile-bar, .site-footer, .status-bar { display: none !important; }
   .config-card { break-inside: avoid; }
 }
+
+/* ---------- v2.0: language switch, file metadata, QR, subscription ---------- */
+.lang-button { min-width: 62px; justify-content: center; font-weight: 700; letter-spacing: .5px; }
+.meta-panel { display: grid; gap: 8px; margin: 0 0 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface2); }
+.meta-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.meta-chip { display: inline-flex; align-items: center; padding: 3px 11px; border: 1px solid var(--border); border-radius: 20px; color: var(--muted); font-size: 12px; }
+.meta-chip.warn { border-color: color-mix(in srgb, var(--amber) 40%, transparent); color: var(--amber); }
+.meta-chip.bad { border-color: color-mix(in srgb, var(--danger) 40%, transparent); background: var(--danger-soft); color: var(--danger); }
+.creator-message { margin: 0; color: var(--text); font-size: 13px; line-height: 2; overflow-wrap: anywhere; }
+.creator-message b { color: var(--muted); font-weight: 600; }
+.meta-note { margin: 0; color: var(--muted); font-size: 11.5px; line-height: 1.9; }
+.qr-name { margin: 0 0 12px; text-align: center; overflow-wrap: anywhere; }
+.qr-box { display: grid; place-items: center; padding: 14px; border-radius: 14px; background: #fff; }
+.qr-box svg { width: min(280px, 100%); height: auto; }
+.qr-box .error-text { color: #8a1c1c; text-align: center; }
+.qr-note { margin-top: 14px; }
+html[dir='ltr'] .file-header, html[dir='ltr'] .config-top { text-align: left; }

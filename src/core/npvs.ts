@@ -28,6 +28,8 @@ function metadataFrom(value: JsonObject): JsonObject {
     const field = value[key];
     if (typeof field === 'string' || typeof field === 'number' || typeof field === 'boolean') result[key] = field;
   }
+  // Free text written by the file's creator: kept short and only ever shown as plain text.
+  if (typeof value.message === 'string' && value.message.trim()) result.message = value.message.trim().slice(0, 500);
   return result;
 }
 function parseV1(bytes: Uint8Array): Envelope {
@@ -106,7 +108,7 @@ function checkPassword(password: string | undefined, required: boolean): string 
   return value;
 }
 function unwrap(envelope: Envelope, password: string): Uint8Array {
-  ensure(envelope.method !== 0, 'UNSUPPORTED', 'این فایل به کلید خصوصی گیرنده نیاز دارد و با گذرواژه باز نمی‌شود.');
+  ensure(envelope.method !== 0, 'UNSUPPORTED', 'این فایل به یک دستگاه یا کلید مشخص قفل شده است (پوش گیرنده‌محور) و بدون کلید خصوصی همان گیرنده باز نمی‌شود؛ این ابزار راهی برای دور زدن این قفل ندارد.');
   ensure(envelope.salt.length === 16 && envelope.wrap.length === 60, 'FORMAT', 'اندازهٔ کلید یا salt معتبر نیست.');
   if (envelope.method === 1) {
     ensure(Number.isInteger(envelope.iterations) && envelope.iterations >= 1 && envelope.iterations <= MAX_ITERATIONS, 'LIMIT', 'تعداد تکرار KDF خارج از محدودهٔ مجاز است.');
@@ -179,7 +181,7 @@ function parseFields(body: Uint8Array): { contentID: Uint8Array; rows: Array<{ s
 export function decodeNPVS(bytes: Uint8Array, password?: string): DecodeResult {
   const envelope = bytes[4] === 5 ? parseV5(bytes) : parseV1(bytes);
   const pass = checkPassword(password, envelope.info.requiresPassword);
-  ensure(envelope.method !== 0, 'UNSUPPORTED', 'باز کردن پوش گیرنده‌محور به کلید خصوصی گیرنده نیاز دارد.');
+  ensure(envelope.method !== 0, 'UNSUPPORTED', 'این فایل به یک دستگاه یا کلید مشخص قفل شده است (پوش گیرنده‌محور) و بدون کلید خصوصی همان گیرنده باز نمی‌شود؛ این ابزار راهی برای دور زدن این قفل ندارد.');
   const dek = unwrap(envelope, pass);
   try {
     const warnings: string[] = [];

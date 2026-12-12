@@ -2,13 +2,15 @@
 // Open NPV — UI layer. No network calls except same-origin application assets and the
 // bundled synthetic demo. Files, passphrases and results never leave this page.
 import type { ConfigItem, DecodeResult, WorkerResult } from './core/types.js';
-import { MAX_FILE_BYTES, redact, safeFilename } from './core/utils.js';
+import { base64, MAX_FILE_BYTES, redact, redactUri, safeFilename } from './core/utils.js';
+import { digits, getLang, initialLang, num, rememberLang, setLang, t, type Lang } from './i18n.js';
+import { qrSvg } from './qr.js';
 
 type EntryStatus = 'queued' | 'working' | 'locked' | 'done' | 'error';
 interface Entry {
   id: number; name: string; size: number; status: EntryStatus;
   file?: File; bytes?: Uint8Array; result?: DecodeResult;
-  message?: string; code?: string; duration?: number; rendered: number;
+  message?: string; code?: string; duration?: number; limit: number; cards: Map<number, HTMLElement>;
 }
 interface InstallPrompt extends Event {
   prompt(): Promise<void>;
@@ -18,7 +20,8 @@ interface InstallPrompt extends Event {
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const entries: Entry[] = [];
 const MAX_FILES = 20, MAX_TOTAL_BYTES = 64 * 1024 * 1024, CHUNK = 40;
-const PROTOCOL_LABEL: Record<string, string> = { vless: 'VLESS', vmess: 'VMESS', trojan: 'TROJAN', ss: 'Shadowsocks', ssh: 'SSH', other: 'سایر' };
+const PROTOCOL_LABEL: Record<string, string> = { vless: 'VLESS', vmess: 'VMESS', trojan: 'TROJAN', ss: 'Shadowsocks', ssh: 'SSH' };
+function protocolLabel(key: string): string { return key === 'other' ? t('سایر') : PROTOCOL_LABEL[key] || key; }
 
 let nextId = 1;
 let worker: Worker | null = null, zipWorker: Worker | null = null;
@@ -26,7 +29,7 @@ let currentId: number | null = null;
 let jobTimer: ReturnType<typeof setTimeout> | undefined;
 let zipTimer: ReturnType<typeof setTimeout> | undefined;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-let reveal = false, offlineReady = false, protocolFilter = 'all';
+let reveal = false, offlineReady = false, updateReady = false, protocolFilter = 'all';
 let installPrompt: InstallPrompt | null = null;
 let zipBusy = false;
 let pendingRegistration: ServiceWorkerRegistration | null = null;
@@ -51,15 +54,10 @@ function button(label: string, symbol: string, className = 'button small ghost')
   return b;
 }
 function badge(label: string, className = 'badge'): HTMLSpanElement { return h('span', className, label); }
-const faNumber = new Intl.NumberFormat('fa-IR');
-function faDigits(value: string | number): string {
-  return String(value).replace(/[0-9]/g, d => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]!);
-}
-function faNum(value: number): string { return faNumber.format(value); }
 function sizeLabel(bytes: number): string {
-  if (bytes < 1024) return `${faDigits(bytes)} بایت`;
-  if (bytes < 1024 * 1024) return `${faDigits((bytes / 1024).toFixed(1))} کیلوبایت`;
-  return `${faDigits((bytes / 1024 / 1024).toFixed(1))} مگابایت`;
+  if (bytes < 1024) return t('{0} بایت', digits(bytes));
+  if (bytes < 1024 * 1024) return t('{0} کیلوبایت', digits((bytes / 1024).toFixed(1)));
+  return t('{0} مگابایت', digits((bytes / 1024 / 1024).toFixed(1)));
 }
 function announce(message: string): void { $('sr-status').textContent = message; }
 function toast(message: string, kind: 'success' | 'error' | 'info' = 'info'): void {
@@ -71,7 +69,7 @@ function toast(message: string, kind: 'success' | 'error' | 'info' = 'info'): vo
   announce(message);
   toastTimer = setTimeout(() => node.classList.remove('visible'), 4200);
 }
-function flashDone(btn: HTMLButtonElement, text = 'کپی شد'): void {
+function flashDone(btn: HTMLButtonElement, text = t('کپی شد')): void {
   const label = btn.querySelector<HTMLElement>('.btn-label');
   const use = btn.querySelector('use');
   if (!label) return;
@@ -86,15 +84,6 @@ function flashDone(btn: HTMLButtonElement, text = 'کپی شد'): void {
 
 /* ---------------- masking ---------------- */
 
-function maskUri(uri: string): string {
-  if (/^(vmess|ss):\/\//i.test(uri)) return `${uri.split(':')[0]}://••••••••••••••••••••••••`;
-  try {
-    const masked = uri.replace(/\/\/[^/@]+@/, '//••••••••@');
-    const url = new URL(masked);
-    for (const key of ['sid', 'password', 'secret', 'token', 'pqv', 'ech']) if (url.searchParams.has(key)) url.searchParams.set(key, '••••');
-    return url.toString().replace(/%E2%80%A2/gi, '•');
-  } catch { return '••••••••••••••••••••••••'; }
-}
 function jsonText(config: ConfigItem): string { return JSON.stringify(config.raw, null, 2); }
 /**
  * Browsers may discard a non-ASCII `download` filename entirely (Chromium falls
@@ -141,12 +130,40 @@ function renderProtocolFilters(): void {
     const chip = h('button', 'chip'); chip.type = 'button';
     chip.dataset.protocol = key;
     chip.setAttribute('aria-pressed', String(protocolFilter === key));
-    chip.append(h('span', '', label), h('b', '', faNum(count)));
+    chip.append(h('span', '', label), h('b', '', num(count)));
     chip.addEventListener('click', () => { protocolFilter = key; renderProtocolFilters(); applyFilter(); });
     host.append(chip);
   };
-  add('all', 'همه', allConfigs().length);
-  for (const [key, count] of [...counts.entries()].sort((a, b) => b[1] - a[1])) add(key, PROTOCOL_LABEL[key] || key, count);
+  add('all', t('همه'), allConfigs().length);
+  for (const [key, count] of [...counts.entries()].sort((a, b) => b[1] - a[1])) add(key, protocolLabel(key), count);
+}
+
+function cardFor(entry: Entry, index: number): HTMLElement {
+  let card = entry.cards.get(index);
+  if (!card) { card = configCard(entry, entry.result!.configs[index]!, index); entry.cards.set(index, card); }
+  return card;
+}
+
+/**
+ * Filtering works on the data, not on whatever happens to be rendered: only the
+ * matching configs get cards, CHUNK at a time, so a match beyond the first
+ * page is never hidden behind an empty-looking group.
+ */
+function syncGroup(entry: Entry, group: HTMLElement, query: string): number {
+  const configs = entry.result?.configs || [];
+  const matches: number[] = [];
+  configs.forEach((config, index) => { if (matchesFilter(config, query)) matches.push(index); });
+  for (const node of Array.from(group.querySelectorAll(':scope > .config-card, :scope > .more-button'))) node.remove();
+  const visible = matches.slice(0, entry.limit);
+  for (const index of visible) group.append(cardFor(entry, index));
+  if (matches.length > visible.length) {
+    const remaining = matches.length - visible.length;
+    const more = button(t('نمایش {0} کانفیگ دیگر از {1}', num(Math.min(CHUNK, remaining)), num(matches.length)), 'chevron', 'button small ghost more-button');
+    more.addEventListener('click', () => { entry.limit += CHUNK; applyFilter(); });
+    group.append(more);
+  }
+  group.hidden = matches.length === 0;
+  return matches.length;
 }
 
 function applyFilter(): void {
@@ -154,20 +171,11 @@ function applyFilter(): void {
   const active = filterActive();
   let shown = 0;
   for (const group of Array.from($('results').children) as HTMLElement[]) {
-    const cards = Array.from(group.querySelectorAll<HTMLElement>('.config-card'));
+    const entry = entries.find(item => item.id === Number(group.dataset.entry));
     // Pending, locked and failed files stay visible: they carry a user action,
     // not a filterable result.
-    if (!cards.length) { group.hidden = false; continue; }
-    const entry = entries.find(item => item.id === Number(group.dataset.entry));
-    let visible = 0;
-    for (const card of cards) {
-      const config = entry?.result?.configs[Number(card.dataset.index)];
-      const match = !!config && matchesFilter(config, query);
-      card.hidden = !match;
-      if (match) visible++;
-    }
-    group.hidden = visible === 0;
-    shown += visible;
+    if (!entry?.result) { group.hidden = false; continue; }
+    shown += syncGroup(entry, group, query);
   }
   const total = allConfigs().length;
   $('filter-empty').hidden = !(total > 0 && shown === 0 && active);
@@ -182,14 +190,15 @@ function updateSummary(): void {
   $('empty-state').hidden = entries.length > 0;
   $('results-toolbar').hidden = total === 0;
   $('result-count').textContent = total
-    ? (filterActive() ? `${faNum(selected.length)} از ${faNum(total)} کانفیگ` : `${faNum(total)} کانفیگ`)
-    : entries.length ? `${faNum(entries.length)} فایل` : 'خروجی';
+    ? (filterActive() ? t('{0} از {1} کانفیگ', num(selected.length), num(total)) : t('{0} کانفیگ', num(total)))
+    : entries.length ? t('{0} فایل', num(entries.length)) : t('خروجی');
   const copyAll = $<HTMLButtonElement>('copy-all'), downloadAll = $<HTMLButtonElement>('download-all');
   copyAll.disabled = links === 0;
   downloadAll.disabled = selected.length === 0;
-  $('copy-count').textContent = faNum(links);
+  $('copy-count').textContent = num(links);
+  $<HTMLButtonElement>('copy-sub').disabled = links === 0;
   const copyLabel = copyAll.querySelector('.btn-label');
-  if (copyLabel && !copyAll.classList.contains('is-done')) copyLabel.textContent = filterActive() ? 'کپی لینک‌های فیلترشده' : 'کپی همهٔ لینک‌ها';
+  if (copyLabel && !copyAll.classList.contains('is-done')) copyLabel.textContent = filterActive() ? t('کپی لینک‌های فیلترشده') : t('کپی همهٔ لینک‌ها');
   const mobileBar = $('mobile-bar');
   mobileBar.hidden = total === 0;
   $<HTMLButtonElement>('mobile-copy').disabled = links === 0;
@@ -197,20 +206,22 @@ function updateSummary(): void {
   const note = $('toolbar-note');
   note.classList.toggle('warn', reveal);
   note.textContent = reveal
-    ? 'اطلاعات محرمانه نمایش داده می‌شود؛ مراقب ضبط صفحه و اشتراک‌گذاری باش.'
+    ? t('اطلاعات محرمانه نمایش داده می‌شود؛ مراقب ضبط صفحه و اشتراک‌گذاری باش.')
     : filterActive()
-      ? 'فیلتر فعال است؛ کپی و دانلود فقط روی موارد مطابق فیلتر اعمال می‌شود.'
-      : 'نمایش امن فعال است؛ کپی و دانلود همیشه خروجی کامل می‌دهند.';
+      ? t('فیلتر فعال است؛ کپی و دانلود فقط روی موارد مطابق فیلتر اعمال می‌شود.')
+      : t('نمایش امن فعال است؛ کپی و دانلود همیشه خروجی کامل می‌دهند.');
 }
 
 function refreshSecrets(): void {
-  for (const { entry, config, index } of allConfigs()) {
-    const card = document.querySelector<HTMLElement>(`.config-card[data-entry="${entry.id}"][data-index="${index}"]`);
-    if (!card) continue;
-    const uri = card.querySelector<HTMLElement>('.uri-preview');
-    if (uri && config.uri) uri.textContent = reveal ? config.uri : maskUri(config.uri);
-    const raw = card.querySelector<HTMLElement>('.raw-json');
-    if (raw) raw.textContent = JSON.stringify(reveal ? config.raw : redact(config.raw), null, 2);
+  for (const entry of entries) {
+    entry.cards.forEach((card, index) => {
+      const config = entry.result?.configs[index];
+      if (!config) return;
+      const uri = card.querySelector<HTMLElement>('.uri-preview');
+      if (uri && config.uri) uri.textContent = reveal ? config.uri : redactUri(config.uri);
+      const raw = card.querySelector<HTMLElement>('.raw-json');
+      if (raw) raw.textContent = JSON.stringify(reveal ? config.raw : redact(config.raw), null, 2);
+    });
   }
   updateSummary();
 }
@@ -223,9 +234,9 @@ function configCard(entry: Entry, config: ConfigItem, index: number): HTMLElemen
   card.dataset.index = String(index);
 
   const top = h('div', 'config-top');
-  top.append(badge((PROTOCOL_LABEL[config.protocol] || config.protocol).toUpperCase(), `protocol ${config.protocol}`));
+  top.append(badge(protocolLabel(config.protocol).toUpperCase(), `protocol ${config.protocol}`));
   const title = h('div', 'config-title');
-  title.append(h('h3', '', config.name));
+  title.append(h('h3', '', t(config.name)));
   if (config.host) {
     const endpoint = h('p', '', `${config.host.includes(':') ? `[${config.host}]` : config.host}${config.port ? `:${config.port}` : ''}`);
     endpoint.dir = 'ltr';
@@ -240,45 +251,76 @@ function configCard(entry: Entry, config: ConfigItem, index: number): HTMLElemen
   card.append(tags);
 
   if (config.uri) {
-    const code = h('code', 'uri-preview', reveal ? config.uri : maskUri(config.uri));
+    const code = h('code', 'uri-preview', reveal ? config.uri : redactUri(config.uri));
     code.dir = 'ltr';
     card.append(code);
   }
-  for (const warning of config.warnings) card.append(h('p', 'warning', warning));
+  for (const warning of config.warnings) card.append(h('p', 'warning', t(warning)));
 
   const actions = h('div', 'config-actions');
   if (config.uri) {
-    const copy = button('کپی لینک', 'copy', 'button small secondary'); copy.dataset.action = 'copy-uri';
-    const download = button('دانلود لینک', 'download'); download.dataset.action = 'download-uri';
-    actions.append(copy, download);
+    const copy = button(t('کپی لینک'), 'copy', 'button small secondary'); copy.dataset.action = 'copy-uri';
+    const download = button(t('دانلود لینک'), 'download'); download.dataset.action = 'download-uri';
+    const qr = button(t('کد QR'), 'qr'); qr.dataset.action = 'show-qr';
+    actions.append(copy, download, qr);
   }
-  const jsonButton = button('JSON کامل', 'code');
+  const jsonButton = button(t('JSON کامل'), 'code');
   jsonButton.dataset.action = 'toggle-json';
   jsonButton.setAttribute('aria-expanded', 'false');
   actions.append(jsonButton);
   card.append(actions);
 
   const raw = h('pre', 'raw-json', JSON.stringify(reveal ? config.raw : redact(config.raw), null, 2));
-  raw.hidden = true; raw.dir = 'ltr'; raw.tabIndex = 0; raw.setAttribute('aria-label', 'JSON بازیابی‌شده');
+  raw.hidden = true; raw.dir = 'ltr'; raw.tabIndex = 0; raw.setAttribute('aria-label', t('JSON بازیابی‌شده'));
   const rawActions = h('div', 'config-actions'); rawActions.hidden = true;
-  const copyJson = button('کپی JSON', 'copy'); copyJson.dataset.action = 'copy-json';
-  const downloadJson = button('دانلود JSON', 'download'); downloadJson.dataset.action = 'download-json';
+  const copyJson = button(t('کپی JSON'), 'copy'); copyJson.dataset.action = 'copy-json';
+  const downloadJson = button(t('دانلود JSON'), 'download'); downloadJson.dataset.action = 'download-json';
   rawActions.append(copyJson, downloadJson);
   card.append(raw, rawActions);
   return card;
 }
 
-function appendConfigs(entry: Entry, group: HTMLElement): void {
-  const configs = entry.result?.configs || [];
-  group.querySelector('.more-button')?.remove();
-  const limit = Math.min(configs.length, entry.rendered + CHUNK);
-  for (let index = entry.rendered; index < limit; index++) group.append(configCard(entry, configs[index]!, index));
-  entry.rendered = limit;
-  if (limit < configs.length) {
-    const more = button(`نمایش ${faNum(Math.min(CHUNK, configs.length - limit))} کانفیگ دیگر از ${faNum(configs.length)}`, 'chevron', 'button small ghost more-button');
-    more.addEventListener('click', () => { appendConfigs(entry, group); applyFilter(); });
-    group.append(more);
+/* ---------------- file metadata (expiry, network rule, message) ---------------- */
+
+function readDate(value: unknown): Date | undefined {
+  let date: Date | undefined;
+  if (typeof value === 'number' && Number.isFinite(value)) date = new Date(value > 1e12 ? value : value * 1000);
+  else if (typeof value === 'string' && value.trim()) {
+    const raw = value.trim();
+    date = /^\d+$/.test(raw) ? new Date(raw.length > 11 ? Number(raw) : Number(raw) * 1000) : new Date(raw);
   }
+  if (!date || Number.isNaN(date.getTime()) || date.getFullYear() < 2000 || date.getFullYear() > 2200) return undefined;
+  return date;
+}
+function dateLabel(date: Date): string {
+  try { return new Intl.DateTimeFormat(getLang() === 'fa' ? 'fa-IR-u-ca-persian' : 'en-GB', { dateStyle: 'medium' }).format(date); }
+  catch { return date.toISOString().slice(0, 10); }
+}
+
+/** Shows what the file itself says about expiry and network rules, so nobody is surprised by a dead config. */
+function metadataPanel(result: DecodeResult): HTMLElement | undefined {
+  const meta = result.metadata;
+  if (!meta || !Object.keys(meta).length) return undefined;
+  const panel = h('div', 'meta-panel');
+  const chips = h('div', 'meta-chips');
+  const add = (label: string, className = 'meta-chip') => chips.append(h('span', className, label));
+  const expires = readDate(meta.expiresAt), issued = readDate(meta.issuedAt);
+  const expired = !!expires && expires.getTime() < Date.now();
+  if (expires) add(t('انقضا: {0}', dateLabel(expires)), expired ? 'meta-chip bad' : 'meta-chip');
+  if (issued) add(t('صدور: {0}', dateLabel(issued)));
+  if (meta.onlyMobileNetwork === true) add(t('فقط با اینترنت همراه'), 'meta-chip warn');
+  if (meta.configVersion !== undefined) add(t('نسخهٔ کانفیگ: {0}', String(meta.configVersion)));
+  if (meta.attestationLevel !== undefined) add(t('سطح تأیید: {0}', String(meta.attestationLevel)));
+  if (chips.childElementCount) panel.append(chips);
+  if (expired) panel.append(h('p', 'warning', t('این کانفیگ طبق متادیتای خودش منقضی شده است؛ ممکن است دیگر کار نکند.')));
+  if (typeof meta.message === 'string' && meta.message.trim()) {
+    const note = h('p', 'creator-message');
+    note.append(h('b', '', t('پیام سازندهٔ فایل:') + ' '), document.createTextNode(meta.message.trim()));
+    panel.append(note);
+  }
+  if (!panel.childElementCount) return undefined;
+  panel.append(h('p', 'meta-note', t('این اطلاعات را خودِ فایل می‌گوید؛ امضای سازنده مستقلاً تأیید نمی‌شود.')));
+  return panel;
 }
 
 function renderEntry(entry: Entry): void {
@@ -295,20 +337,20 @@ function renderEntry(entry: Entry): void {
   if (entry.result) {
     meta.append(
       h('span', '', `${entry.result.format}${entry.result.format === 'NPVS' ? ` v${entry.result.version}` : ''}`),
-      h('span', '', `${faNum(entry.result.configs.length)} کانفیگ`),
+      h('span', '', t('{0} کانفیگ', num(entry.result.configs.length))),
     );
-    if (entry.duration !== undefined) meta.append(h('span', '', `${faDigits((entry.duration / 1000).toFixed(2))} ثانیه`));
+    if (entry.duration !== undefined) meta.append(h('span', '', t('{0} ثانیه', digits((entry.duration / 1000).toFixed(2)))));
   }
   info.append(meta); header.append(info);
 
   const labels: Record<EntryStatus, [string, string]> = {
-    queued: ['در صف', 'badge'], working: ['در حال پردازش', 'badge'],
-    locked: ['گذرواژه‌دار', 'badge locked'], done: ['باز شد', 'badge success'], error: ['باز نشد', 'badge error'],
+    queued: [t('در صف'), 'badge'], working: [t('در حال پردازش'), 'badge'],
+    locked: [t('گذرواژه‌دار'), 'badge locked'], done: [t('باز شد'), 'badge success'], error: [t('باز نشد'), 'badge error'],
   };
   const actions = h('div', 'file-actions');
   actions.append(badge(...labels[entry.status]));
   const remove = h('button', 'icon-button tiny'); remove.type = 'button';
-  remove.setAttribute('aria-label', `حذف ${entry.name}`); remove.title = 'حذف این فایل';
+  remove.setAttribute('aria-label', t('حذف {0}', entry.name)); remove.title = t('حذف این فایل');
   remove.append(icon('x'));
   remove.addEventListener('click', () => removeEntry(entry.id));
   actions.append(remove);
@@ -318,48 +360,48 @@ function renderEntry(entry: Entry): void {
   if (entry.status === 'working' || entry.status === 'queued') {
     const status = h('div', 'status-box');
     if (entry.status === 'working') status.append(h('span', 'spinner'));
-    status.append(h('span', '', entry.status === 'working' ? 'در حال بازگشایی و بررسی ساختار روی دستگاه شما…' : 'در صف پردازش…'));
+    status.append(h('span', '', entry.status === 'working' ? t('در حال بازگشایی و بررسی ساختار روی دستگاه شما…') : t('در صف پردازش…')));
     group.append(status);
   }
 
   if (entry.status === 'locked') {
     const box = h('div', 'unlock-box');
     const heading = h('h3');
-    heading.append(icon('lock'), document.createTextNode('این فایل گذرواژه دارد'));
-    box.append(heading, h('p', '', 'گذرواژه‌ای را که سازندهٔ فایل داده وارد کن. بررسی فقط روی همین دستگاه انجام می‌شود؛ رمز را در چت یا سایت دیگری نفرست.'));
+    heading.append(icon('lock'), document.createTextNode(t('این فایل گذرواژه دارد')));
+    box.append(heading, h('p', '', t('گذرواژه‌ای را که سازندهٔ فایل داده وارد کن. بررسی فقط روی همین دستگاه انجام می‌شود؛ رمز را در چت یا سایت دیگری نفرست.')));
     const form = h('form', 'unlock-form'); form.dataset.entry = String(entry.id);
     const field = h('div', 'password-field');
     const input = h('input');
     input.type = 'password'; input.name = 'local-passphrase'; input.autocomplete = 'off';
-    input.maxLength = 4096; input.required = true; input.placeholder = 'گذرواژهٔ فایل';
-    input.setAttribute('aria-label', `گذرواژهٔ ${entry.name}`);
+    input.maxLength = 4096; input.required = true; input.placeholder = t('گذرواژهٔ فایل');
+    input.setAttribute('aria-label', t('گذرواژهٔ {0}', entry.name));
     input.setAttribute('autocapitalize', 'off'); input.spellcheck = false;
     const toggle = h('button', 'icon-button'); toggle.type = 'button';
-    toggle.setAttribute('aria-label', 'نمایش گذرواژه'); toggle.append(icon('eye'));
+    toggle.setAttribute('aria-label', t('نمایش گذرواژه')); toggle.append(icon('eye'));
     toggle.addEventListener('click', () => {
       const shown = input.type === 'text';
       input.type = shown ? 'password' : 'text';
-      toggle.setAttribute('aria-label', shown ? 'نمایش گذرواژه' : 'پنهان کردن گذرواژه');
+      toggle.setAttribute('aria-label', shown ? t('نمایش گذرواژه') : t('پنهان کردن گذرواژه'));
       toggle.replaceChildren(icon(shown ? 'eye' : 'eye-off'));
       input.focus();
     });
     field.append(input, toggle);
-    const submit = button('باز کردن', 'unlock', 'button small primary'); submit.type = 'submit';
+    const submit = button(t('باز کردن'), 'unlock', 'button small primary'); submit.type = 'submit';
     form.append(field, submit); box.append(form);
-    if (entry.message) box.append(h('p', 'error-text', entry.message));
+    if (entry.message) box.append(h('p', 'error-text', t(entry.message)));
     group.append(box);
   }
 
   if (entry.status === 'error') {
     const box = h('div', 'error-box');
-    box.append(icon('alert'), h('span', '', entry.message || 'این فایل قابل پردازش نیست.'));
+    box.append(icon('alert'), h('span', '', t(entry.message || t('این فایل قابل پردازش نیست.'))));
     group.append(box);
   }
 
   if (entry.result) {
-    for (const warning of entry.result.warnings) group.append(h('p', 'warning file-warning', warning));
-    entry.rendered = 0;
-    appendConfigs(entry, group);
+    const panel = metadataPanel(entry.result);
+    if (panel) group.append(panel);
+    for (const warning of entry.result.warnings) group.append(h('p', 'warning file-warning', t(warning)));
   }
 
   const previous = document.getElementById(group.id);
@@ -373,7 +415,7 @@ function updateQueueProgress(): void {
   node.hidden = pending === 0;
   if (pending) {
     const done = entries.filter(entry => entry.status === 'done' || entry.status === 'error' || entry.status === 'locked').length;
-    node.textContent = `پردازش ${faNum(done + 1)} از ${faNum(done + pending)}`;
+    node.textContent = t('پردازش {0} از {1}', num(done + 1), num(done + pending));
   }
 }
 
@@ -393,13 +435,13 @@ function ensureWorker(): Worker {
     if (entry) {
       entry.duration = performance.now() - (entry.duration || performance.now());
       if (response.ok) {
-        entry.status = 'done'; entry.result = response.result; delete entry.message; discardBytes(entry);
-        announce(`${entry.name} باز شد؛ ${faNum(response.result.configs.length)} کانفیگ پیدا شد.`);
+        entry.status = 'done'; entry.result = response.result; entry.cards = new Map(); entry.limit = CHUNK; delete entry.message; discardBytes(entry);
+        announce(t('{0} باز شد؛ {1} کانفیگ پیدا شد.', entry.name, num(response.result.configs.length)));
       } else {
         entry.code = response.code; entry.message = response.message;
         entry.status = response.code === 'PASSWORD_REQUIRED' || response.code === 'BAD_PASSWORD' ? 'locked' : 'error';
         if (entry.status === 'error') discardBytes(entry);
-        announce(response.message);
+        announce(t(response.message));
       }
       renderEntry(entry);
       if (entry.status === 'locked') document.querySelector<HTMLInputElement>(`#file-${entry.id} input`)?.focus({ preventScroll: true });
@@ -454,15 +496,15 @@ function processNext(): void {
 function enqueue(files: File[]): void {
   if (!files.length) return;
   if (entries.length + files.length > MAX_FILES) {
-    toast(`در هر نوبت حداکثر ${faNum(MAX_FILES)} فایل پردازش می‌شود. ابتدا نتایج را پاک کن.`, 'error'); return;
+    toast(t('در هر نوبت حداکثر {0} فایل پردازش می‌شود. ابتدا نتایج را پاک کن.', num(MAX_FILES)), 'error'); return;
   }
   const total = entries.reduce((sum, entry) => sum + entry.size, 0) + files.reduce((sum, file) => sum + file.size, 0);
-  if (total > MAX_TOTAL_BYTES) { toast('مجموع فایل‌ها در هر نوبت باید حداکثر ۶۴ مگابایت باشد.', 'error'); return; }
+  if (total > MAX_TOTAL_BYTES) { toast(t('مجموع فایل‌ها در هر نوبت باید حداکثر ۶۴ مگابایت باشد.'), 'error'); return; }
   let added = 0;
   for (const file of files) {
-    if (file.size === 0) { toast(`فایل «${file.name.slice(0, 80)}» خالی است.`, 'error'); continue; }
-    if (file.size > MAX_FILE_BYTES) { toast(`فایل «${file.name.slice(0, 80)}» از ۱۶ مگابایت بزرگ‌تر است.`, 'error'); continue; }
-    const entry: Entry = { id: nextId++, name: file.name, size: file.size, status: 'queued', file, rendered: 0 };
+    if (file.size === 0) { toast(t('فایل «{0}» خالی است.', file.name.slice(0, 80)), 'error'); continue; }
+    if (file.size > MAX_FILE_BYTES) { toast(t('فایل «{0}» از ۱۶ مگابایت بزرگ‌تر است.', file.name.slice(0, 80)), 'error'); continue; }
+    const entry: Entry = { id: nextId++, name: file.name, size: file.size, status: 'queued', file, limit: CHUNK, cards: new Map() };
     entries.push(entry); renderEntry(entry); added++;
   }
   if (added) {
@@ -480,7 +522,7 @@ function removeEntry(id: number): void {
   entries.splice(index, 1);
   document.getElementById(`file-${id}`)?.remove();
   renderProtocolFilters(); applyFilter(); updateSummary(); updateQueueProgress(); processNext();
-  toast('فایل از فهرست حذف شد.', 'info');
+  toast(t('فایل از فهرست حذف شد.'), 'info');
 }
 
 function clearAll(): void {
@@ -496,7 +538,7 @@ function clearAll(): void {
   protocolFilter = 'all';
   setReveal(false);
   renderProtocolFilters(); applyFilter(); updateSummary(); updateQueueProgress();
-  toast('نتایج پاک شد و پردازشگر متوقف شد.', 'success');
+  toast(t('نتایج پاک شد و پردازشگر متوقف شد.'), 'success');
 }
 
 /* ---------------- clipboard + downloads ---------------- */
@@ -509,7 +551,7 @@ function download(data: BlobPart, name: string, type = 'text/plain;charset=utf-8
 }
 
 async function copy(value: string, source?: HTMLButtonElement): Promise<void> {
-  const done = () => { if (source) flashDone(source); toast('خروجی کامل کپی شد؛ کلیپ‌بورد می‌تواند اطلاعات محرمانه را نگه دارد.', 'success'); };
+  const done = () => { if (source) flashDone(source); toast(t('خروجی کامل کپی شد؛ کلیپ‌بورد می‌تواند اطلاعات محرمانه را نگه دارد.'), 'success'); };
   try {
     await navigator.clipboard.writeText(value); done();
   } catch {
@@ -520,13 +562,13 @@ async function copy(value: string, source?: HTMLButtonElement): Promise<void> {
     try { ok = document.execCommand('copy'); } catch { /* Explicit fallback only. */ }
     area.remove();
     if (ok) done();
-    else toast('کپی در این محیط مجاز نیست؛ از دانلود لینک یا انتخاب متن استفاده کن.', 'error');
+    else toast(t('کپی در این محیط مجاز نیست؛ از دانلود لینک یا انتخاب متن استفاده کن.'), 'error');
   }
 }
 
 function copyVisible(source?: HTMLButtonElement): void {
   const links = visibleConfigs().map(item => item.config.uri).filter((uri): uri is string => !!uri);
-  if (!links.length) { toast('لینکی برای کپی وجود ندارد.', 'error'); return; }
+  if (!links.length) { toast(t('لینکی برای کپی وجود ندارد.'), 'error'); return; }
   void copy(links.join('\n'), source);
 }
 
@@ -546,24 +588,24 @@ async function downloadAll(trigger?: HTMLButtonElement): Promise<void> {
     files[`json/${stem}.json`] = jsonText(config) + '\n';
     return { file: entry.name, name: config.name, protocol: config.protocol, hasShareLink: !!config.uri, warnings: config.warnings };
   });
-  if (links.length) files['links.txt'] = links.join('\n') + '\n';
+  if (links.length) { files['links.txt'] = links.join('\n') + '\n'; files['subscription.txt'] = subscriptionText() + '\n'; }
   files['report.json'] = JSON.stringify({
-    generator: 'Open NPV 1.0.1',
+    generator: `Open NPV ${__APP_VERSION__}`,
     generatedAt: new Date().toISOString(),
     filter: { protocol: protocolFilter, query: $<HTMLInputElement>('search-input').value.trim() },
     configs: report,
     skipped: entries.filter(entry => entry.status !== 'done').map(entry => ({ file: entry.name, status: entry.status, message: entry.message || '' })),
   }, null, 2);
-  files['README.txt'] = 'Open NPV — خروجی محرمانه است.\nlinks.txt: لینک‌های اشتراک\njson/: تنظیمات کامل هر کانفیگ\nreport.json: گزارش و هشدارها\nاین فایل‌ها را عمومی منتشر نکنید.\n';
+  files['README.txt'] = 'Open NPV — confidential output / خروجی محرمانه است.\n\nlinks.txt: share links / لینک‌های اشتراک\nsubscription.txt: the same links as one Base64 subscription / همان لینک‌ها به‌صورت اشتراک Base64\njson/: full settings of each config / تنظیمات کامل هر کانفیگ\nreport.json: report and warnings / گزارش و هشدارها\n\nDo not publish these files. / این فایل‌ها را عمومی منتشر نکنید.\n';
 
   const buttons = [$<HTMLButtonElement>('download-all'), $<HTMLButtonElement>('mobile-zip'), trigger].filter(Boolean) as HTMLButtonElement[];
   for (const b of buttons) { b.disabled = true; b.classList.add('is-busy'); }
   try {
     const bytes = await runZip(files);
     download(bytes.buffer as ArrayBuffer, 'open-npv-configs.zip', 'application/zip');
-    toast('فایل ZIP شامل اطلاعات محرمانه است؛ آن را عمومی منتشر نکن.', 'success');
+    toast(t('فایل ZIP شامل اطلاعات محرمانه است؛ آن را عمومی منتشر نکن.'), 'success');
   } catch {
-    toast('ساخت ZIP ممکن نشد. می‌توانی لینک‌ها را کپی یا تک‌تک دانلود کنی.', 'error');
+    toast(t('ساخت ZIP ممکن نشد. می‌توانی لینک‌ها را کپی یا تک‌تک دانلود کنی.'), 'error');
   } finally {
     zipBusy = false;
     for (const b of buttons) b.classList.remove('is-busy');
@@ -591,13 +633,37 @@ function runZip(files: Record<string, string>): Promise<Uint8Array> {
   });
 }
 
+/* ---------------- QR + subscription ---------------- */
+
+function showQr(config: ConfigItem): void {
+  if (!config.uri) return;
+  const box = $('qr-box');
+  $('qr-name').textContent = config.name;
+  box.replaceChildren();
+  try { box.append(qrSvg(config.uri)); }
+  catch { box.append(h('p', 'error-text', t('این لینک برای کد QR بیش از حد طولانی است؛ از کپی یا دانلود استفاده کن.'))); }
+  $<HTMLDialogElement>('qr-dialog').showModal();
+}
+$<HTMLDialogElement>('qr-dialog').addEventListener('close', () => { $('qr-box').replaceChildren(); $('qr-name').textContent = ''; });
+
+/** Plain Base64 of newline-separated links: the de-facto subscription format every client imports. */
+function subscriptionText(): string {
+  const links = visibleConfigs().map(item => item.config.uri).filter((uri): uri is string => !!uri);
+  return links.length ? base64(new TextEncoder().encode(links.join('\n'))) : '';
+}
+function copySubscription(source?: HTMLButtonElement): void {
+  const value = subscriptionText();
+  if (!value) { toast(t('لینکی برای کپی وجود ندارد.'), 'error'); return; }
+  void copy(value, source);
+}
+
 /* ---------------- reveal ---------------- */
 
 function setReveal(value: boolean): void {
   reveal = value;
   const toggle = $<HTMLButtonElement>('reveal-toggle');
   toggle.setAttribute('aria-pressed', String(value));
-  toggle.replaceChildren(icon(value ? 'eye-off' : 'eye'), h('span', '', value ? 'پنهان کردن اطلاعات محرمانه' : 'نمایش اطلاعات محرمانه'));
+  toggle.replaceChildren(icon(value ? 'eye-off' : 'eye'), h('span', '', value ? t('پنهان کردن اطلاعات محرمانه') : t('نمایش اطلاعات محرمانه')));
   refreshSecrets();
 }
 
@@ -613,17 +679,17 @@ async function loadDemo(): Promise<void> {
     const response = await fetch('./demo.npvt');
     if (!response.ok) throw new Error('demo');
     const bytes = await response.arrayBuffer();
-    enqueue([new File([bytes], 'نمونهٔ ساختگی.npvt')]);
-    toast('این نمونه ساختگی است؛ هیچ سرور یا اعتبارنامهٔ واقعی ندارد.', 'info');
-  } catch { toast('نمونهٔ آزمایشی بارگذاری نشد؛ فایل خودت را انتخاب کن.', 'error'); }
+    enqueue([new File([bytes], t('نمونهٔ ساختگی.npvt'))]);
+    toast(t('این نمونه ساختگی است؛ هیچ سرور یا اعتبارنامهٔ واقعی ندارد.'), 'info');
+  } catch { toast(t('نمونهٔ آزمایشی بارگذاری نشد؛ فایل خودت را انتخاب کن.'), 'error'); }
 }
 $('demo-button').addEventListener('click', () => void loadDemo());
 $('hero-demo').addEventListener('click', () => void loadDemo());
 
 $('paste-button').addEventListener('click', () => {
   const value = $<HTMLTextAreaElement>('paste-input').value.trim();
-  if (!value) { toast('ابتدا محتوای NPVT1 یا NPVO1 را جای‌گذاری کن.', 'error'); return; }
-  if (!/^(NPVT1|NPVO1)/.test(value)) { toast('متن باید با NPVT1 یا NPVO1 شروع شود. NPVS باینری را به‌صورت فایل انتخاب کن.', 'error'); return; }
+  if (!value) { toast(t('ابتدا محتوای NPVT1 یا NPVO1 را جای‌گذاری کن.'), 'error'); return; }
+  if (!/^(NPVT1|NPVO1)/.test(value)) { toast(t('متن باید با NPVT1 یا NPVO1 شروع شود. NPVS باینری را به‌صورت فایل انتخاب کن.'), 'error'); return; }
   enqueue([new File([value], `pasted-${nextId}.npvt`, { type: 'application/octet-stream' })]);
 });
 
@@ -637,6 +703,7 @@ $('reset-filters').addEventListener('click', () => {
 $('reveal-toggle').addEventListener('click', () => setReveal(!reveal));
 $('copy-all').addEventListener('click', () => copyVisible($<HTMLButtonElement>('copy-all')));
 $('mobile-copy').addEventListener('click', () => copyVisible($<HTMLButtonElement>('mobile-copy')));
+$('copy-sub').addEventListener('click', () => copySubscription($<HTMLButtonElement>('copy-sub')));
 $('download-all').addEventListener('click', () => void downloadAll($<HTMLButtonElement>('download-all')));
 $('mobile-zip').addEventListener('click', () => void downloadAll($<HTMLButtonElement>('mobile-zip')));
 
@@ -644,7 +711,7 @@ $('results').addEventListener('submit', event => {
   const form = event.target as HTMLFormElement;
   if (!form.matches('.unlock-form')) return;
   event.preventDefault();
-  if (currentId !== null) { toast('صبر کن تا پردازش فایل فعلی تمام شود.', 'info'); return; }
+  if (currentId !== null) { toast(t('صبر کن تا پردازش فایل فعلی تمام شود.'), 'info'); return; }
   const entry = entries.find(item => item.id === Number(form.dataset.entry));
   if (!entry || entry.status !== 'locked') return;
   const input = form.querySelector<HTMLInputElement>('input')!;
@@ -668,6 +735,7 @@ $('results').addEventListener('click', event => {
     case 'copy-uri': if (config.uri) void copy(config.uri, target); break;
     case 'download-uri': if (config.uri) download(config.uri + '\n', `${stem}.txt`); break;
     case 'copy-json': void copy(jsonText(config), target); break;
+    case 'show-qr': if (config.uri) showQr(config); break;
     case 'download-json': download(jsonText(config) + '\n', `${stem}.json`, 'application/json;charset=utf-8'); break;
     case 'toggle-json': {
       const raw = card.querySelector<HTMLElement>('.raw-json')!;
@@ -723,12 +791,33 @@ for (const dialog of document.querySelectorAll<HTMLDialogElement>('dialog')) {
   });
 }
 
+/* language */
+function refreshLanguageUi(): void {
+  const lang = getLang();
+  $('lang-label').textContent = lang === 'fa' ? 'EN' : 'FA';
+  $('lang-button').setAttribute('aria-label', lang === 'fa' ? 'Switch to English' : t('تغییر زبان به فارسی'));
+  const version = document.getElementById('app-version');
+  if (version) version.textContent = __APP_VERSION__;
+  const footer = document.getElementById('footer-version');
+  if (footer) footer.textContent = `v${__APP_VERSION__}`;
+}
+function switchLanguage(lang: Lang): void {
+  setLang(lang); rememberLang(lang); refreshLanguageUi();
+  for (const entry of entries) { entry.cards.clear(); renderEntry(entry); }
+  renderProtocolFilters(); applyFilter(); updateQueueProgress();
+  applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+  setReveal(reveal);
+  $('status-text').textContent = t(statusFa);
+  $('lang-button').blur();
+}
+$('lang-button').addEventListener('click', () => switchLanguage(getLang() === 'fa' ? 'en' : 'fa'));
+
 /* theme */
 function applyTheme(theme: string): void {
   document.documentElement.dataset.theme = theme;
   const btn = $('theme-button');
   btn.replaceChildren(icon(theme === 'dark' ? 'sun' : 'moon'));
-  btn.setAttribute('aria-label', theme === 'dark' ? 'تغییر به پوستهٔ روشن' : 'تغییر به پوستهٔ تاریک');
+  btn.setAttribute('aria-label', theme === 'dark' ? t('تغییر به پوستهٔ روشن') : t('تغییر به پوستهٔ تاریک'));
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0d151d' : '#f4f7fa');
 }
 applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
@@ -754,13 +843,16 @@ $('install-button').addEventListener('click', async () => {
   try { await installPrompt.prompt(); await installPrompt.userChoice; } catch { /* Dismissed. */ }
   installPrompt = null; $('install-button').hidden = true;
 });
-window.addEventListener('appinstalled', () => { $('install-button').hidden = true; toast('Open NPV نصب شد.', 'success'); });
+window.addEventListener('appinstalled', () => { $('install-button').hidden = true; toast(t('Open NPV نصب شد.'), 'success'); });
 
 /* offline status + updates */
+let statusFa = '';
+function setStatus(fa: string): void { statusFa = fa; $('status-text').textContent = t(fa); }
 function networkStatus(): void {
-  $('status-text').textContent = !navigator.onLine
-    ? (offlineReady ? 'آفلاین هستی؛ ابزار همچنان روی دستگاه خودت کار می‌کند.' : 'آفلاین هستی. برای بار اول، نسخهٔ آنلاین را باز کن.')
-    : offlineReady ? 'نسخهٔ آفلاین آماده است؛ فایل‌های شما هرگز آپلود نمی‌شوند.' : 'در حال آماده‌سازی نسخهٔ آفلاین…';
+  if (updateReady) { setStatus(t('نسخهٔ جدید آماده است. هر وقت آماده بودی به‌روزرسانی کن.')); return; }
+  setStatus(!navigator.onLine
+    ? (offlineReady ? t('آفلاین هستی؛ ابزار همچنان روی دستگاه خودت کار می‌کند.') : t('آفلاین هستی. برای بار اول، نسخهٔ آنلاین را باز کن.'))
+    : offlineReady ? t('نسخهٔ آفلاین آماده است؛ فایل‌های شما هرگز آپلود نمی‌شوند.') : t('در حال آماده‌سازی نسخهٔ آفلاین…'));
 }
 window.addEventListener('online', networkStatus);
 window.addEventListener('offline', networkStatus);
@@ -768,8 +860,8 @@ window.addEventListener('offline', networkStatus);
 let reloading = false;
 function activateUpdate(): void {
   const waiting = pendingRegistration?.waiting;
-  if (!waiting) { toast('نسخهٔ جدیدی در انتظار نیست.', 'info'); return; }
-  if (currentId !== null) { toast('اول پردازش فعلی را تمام یا پاک کن.', 'error'); return; }
+  if (!waiting) { toast(t('نسخهٔ جدیدی در انتظار نیست.'), 'info'); return; }
+  if (currentId !== null) { toast(t('اول پردازش فعلی را تمام یا پاک کن.'), 'error'); return; }
   reloading = true;
   waiting.postMessage({ type: 'SKIP_WAITING' });
 }
@@ -786,8 +878,8 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
     const offerUpdate = () => {
       const isUpdate = !!registration.waiting && !!registration.active;
       $('update-button').hidden = !isUpdate;
-      if (isUpdate) $('status-text').textContent = 'نسخهٔ جدید آماده است. هر وقت آماده بودی به‌روزرسانی کن.';
-      else networkStatus();
+      updateReady = isUpdate;
+      networkStatus();
     };
     offerUpdate();
     registration.addEventListener('updatefound', () => {
@@ -795,7 +887,7 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
       installing?.addEventListener('statechange', () => {
         offerUpdate();
         if (installing.state === 'redundant' && !registration.active) {
-          $('status-text').textContent = 'نصب کش آفلاین کامل نشد؛ فضا یا شبکه را بررسی کن. پردازش فایل همچنان محلی است.';
+          setStatus(t('نصب کش آفلاین کامل نشد؛ فضا یا شبکه را بررسی کن. پردازش فایل همچنان محلی است.'));
           $('status-bar').dataset.state = 'error';
         }
       });
@@ -806,14 +898,17 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
       networkStatus(); offerUpdate();
     });
   }).catch(() => {
-    $('status-text').textContent = 'کش آفلاین در این محیط فعال نشد؛ پردازش فایل همچنان محلی است.';
+    setStatus(t('کش آفلاین در این محیط فعال نشد؛ پردازش فایل همچنان محلی است.'));
     $('status-bar').dataset.state = 'error';
   });
 } else {
-  $('status-text').textContent = 'برای نصب و کش آفلاین، ابزار را روی HTTPS باز کن. پردازش فایل محلی است.';
+  setStatus(t('برای نصب و کش آفلاین، ابزار را روی HTTPS باز کن. پردازش فایل محلی است.'));
   $('status-bar').dataset.state = 'error';
 }
 
+setLang(initialLang());
+refreshLanguageUi();
+applyTheme(document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 networkStatus();
 updateSummary();
 setReveal(false);

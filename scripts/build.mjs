@@ -4,10 +4,14 @@ import { join, relative, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { zipSync } from 'fflate';
 
+const pkg = JSON.parse(await readFile('package.json', 'utf8'));
+// Reproducible output: archive timestamps come from SOURCE_DATE_EPOCH, never from the wall clock.
+const EPOCH_MS = (Number(process.env.SOURCE_DATE_EPOCH) || 1767225600) * 1000; // 2026-01-01T00:00:00Z
+
 await rm('site', { recursive: true, force: true });
 await mkdir('site', { recursive: true });
 await cp('public', 'site', { recursive: true });
-const common = { bundle: true, minify: true, target: 'es2022', platform: 'browser', legalComments: 'eof', sourcemap: false, logLevel: 'info' };
+const common = { bundle: true, minify: true, target: 'es2022', platform: 'browser', legalComments: 'eof', sourcemap: false, logLevel: 'info', define: { __APP_VERSION__: JSON.stringify(pkg.version) } };
 await build({ ...common, entryPoints: ['src/app.ts'], outfile: 'site/app.js', format: 'iife' });
 await build({ ...common, entryPoints: ['src/worker.ts'], outfile: 'site/worker.js', format: 'iife' });
 await cp('LICENSE', 'site/LICENSE.txt');
@@ -32,7 +36,10 @@ async function collect(path) {
 }
 for (const root of sourceRoots) await collect(root);
 for (const file of sourceFiles) archive[file] = new Uint8Array(await readFile(file));
-await writeFile('site/source.zip', zipSync(archive, { level: 9 }));
+// Sorted keys + fixed mtime: the same sources always produce the same bytes, so the offline-cache
+// version only changes when something users can see actually changed.
+const sortedArchive = Object.fromEntries(Object.keys(archive).sort().map(key => [key, [archive[key], { mtime: EPOCH_MS }]]));
+await writeFile('site/source.zip', zipSync(sortedArchive, { level: 9, mtime: EPOCH_MS }));
 
 async function siteFiles(dir) {
   const result = [];
@@ -86,4 +93,13 @@ self.addEventListener('fetch', event => {
 });
 `;
 await writeFile('site/sw.js', sw);
-console.log(`Built site/ with atomic offline cache ${version}; source archive included.`);
+
+// Integrity manifest of everything that is published (written last, so it is not part of the offline cache).
+const published = await siteFiles('site');
+published.push('site/sw.js');
+const lines = [];
+for (const file of published.sort()) {
+  lines.push(`${createHash('sha256').update(await readFile(file)).digest('hex')}  ${relative('site', file).replaceAll(sep, '/')}`);
+}
+await writeFile('site/SHA256SUMS.txt', lines.join('\n') + '\n');
+console.log(`Built Open NPV ${pkg.version} with atomic offline cache ${version}; source archive and SHA256SUMS included.`);

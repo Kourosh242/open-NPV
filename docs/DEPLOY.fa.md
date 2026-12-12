@@ -14,11 +14,11 @@ https://kourosh242.github.io/open-NPV/
 
 فایل `.github/workflows/deploy.yml` مسئول کل مسیر است. با هر پوش یا Pull Request روی `main`:
 
-1. `npm ci` وابستگی‌ها را نصب می‌کند (Node 24).
-2. `npm run check` تایپ‌چک، ۲۷ تست واحد و build نهایی را اجرا می‌کند.
+1. `npm ci --ignore-scripts` وابستگی‌ها را نصب می‌کند (Node 24) و زمان ساخت بازتولیدپذیر از روی commit تنظیم می‌شود.
+2. `npm run check` تایپ‌چک، ۴۰ تست واحد، ۹ تست DOM (با build نهایی) و اسکن رازها را اجرا می‌کند.
 3. `npm audit --audit-level=moderate` وابستگی‌ها را ممیزی می‌کند.
 4. Chromium نصب و تست مرورگر/آفلاین/حریم خصوصی اجرا می‌شود.
-5. مرحلهٔ `Verify the built site` مطمئن می‌شود خروجی `site/` کامل است.
+5. مرحلهٔ `Verify the built site` مطمئن می‌شود خروجی `site/` کامل است، `SHA256SUMS.txt` با فایل‌ها می‌خواند و آدرس توسعه (`localhost`) در باندل نیست.
 6. فقط در پوش به `main`، پوشهٔ `site/` روی GitHub Pages منتشر می‌شود.
 
 روی Pull Request ها چیزی منتشر نمی‌شود؛ فقط تست‌ها اجرا می‌شوند.
@@ -51,11 +51,33 @@ gh api -X PUT repos/Kourosh242/open-NPV/pages \
   -H "Accept: application/vnd.github+json" -f build_type=workflow
 ```
 
+### ورک‌فلوهای دیگر
+
+| فایل | کار |
+|---|---|
+| `release.yml` | با پوش تگ `vX.Y.Z` (باید با `package.json` یکی باشد): ساخت، تست، و ساخت GitHub Release همراه `open-npv-site-X.zip`، `open-npv-source-X.zip` و `SHA256SUMS.txt`. یادداشت‌ها از `CHANGELOG.md` برداشته می‌شود. |
+| `codeql.yml` | تحلیل امنیتی `security-extended` روی هر Pull Request و هر هفته. |
+| `dependabot.yml` | به‌روزرسانی هفتگی وابستگی‌های npm و Actions. |
+
+انتشار یک نسخه:
+
+```bash
+npm version 2.0.1 --no-git-tag-version   # یا نسخهٔ دلخواه؛ CHANGELOG را هم به‌روز کنید
+git commit -am "release: 2.0.1" && git tag v2.0.1
+git push && git push --tags
+```
+
+### دسترسی‌ها (حداقل امتیاز)
+
+سطح پیش‌فرض ورک‌فلو فقط `contents: read` است. فقط job انتشار `pages: write` و `id-token: write` می‌گیرد و فقط job ریلیز `contents: write`. هیچ Secret ی لازم نیست.
+
 ## به‌روزرسانی‌های بعدی
 
 ```bash
 # تغییرات را انجام دهید
-npm run verify          # اختیاری ولی توصیه‌شده
+npm run hooks           # یک بار: اسکن رازها پیش از commit
+npm run check           # توصیه‌شده
+npm run verify          # با تست مرورگر واقعی (نیاز به Chromium)
 git add .
 git commit -m "fix: توضیح کوتاه تغییر"
 git push

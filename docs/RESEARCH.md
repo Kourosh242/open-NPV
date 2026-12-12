@@ -104,3 +104,16 @@ semantics. The notes below record the decisions that affect compatibility and tr
 - The supplied real NPVT sample was used only for private differential validation.
   The supplied real NPVS sample was inspected structurally; its private content was
   not decrypted without the user's password and is not included in the repository.
+
+## Compatibility notes (December 2026)
+
+- **Xray 26 and `allowInsecure`.** Current Xray and the major clients (v2rayNG, v2rayN) removed `allowInsecure`
+  and the mKCP `seed`; certificate pinning (`pcs`, `vcn`) is the replacement. Open NPV keeps the original
+  setting in the link (it does not rewrite security semantics) but warns that the link may not connect on new
+  cores.
+- **Shadowsocks SIP002.** For AEAD-2022 ciphers (`2022-blake3-*`) the userinfo must be percent-encoded plain
+  `method:password`; Base64 is only for older ciphers. Open NPV now emits and parses both forms.
+- **VMess legacy links** use the network names `tcp`, `kcp`, `ws`, `h2`, `quic`, `grpc`; Xray's newer `raw` and
+  `http` are mapped to `tcp` and `h2`.
+- **Locked files.** Related clients honour expiry, mobile-only rules and refuse device-bound files. Open NPV
+  surfaces the same metadata, and does not attempt to open recipient-bound (ECDH) files.

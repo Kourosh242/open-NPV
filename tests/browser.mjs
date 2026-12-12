@@ -221,7 +221,7 @@ try {
   await page.click('#clear-button');
   await page.waitForFunction(() => document.querySelectorAll('.config-card').length === 0);
   const storage = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
-  assert.ok(Object.keys(storage.local).every(key => key === 'open-npv-theme'));
+  assert.ok(Object.keys(storage.local).every(key => key === 'open-npv-theme' || key === 'open-npv-lang'));
   assert.deepEqual(storage.session, {});
   step('per-file removal, clear, no config data in storage');
 
@@ -317,6 +317,24 @@ try {
   const tapTargets = await page.$$eval('#mobile-bar button', nodes => nodes.map(n => Math.round(n.getBoundingClientRect().height)));
   assert.ok(tapTargets.every(height => height >= 44), 'mobile actions need >=44px tap targets');
   step('dialogs, pre-paint theme, mobile bar and overflow');
+
+  // --- v2.0: language switch (RTL <-> LTR), QR dialog, subscription button, no overflow in English ---
+  await page.click('#lang-button');
+  await page.waitForFunction(() => document.documentElement.dir === 'ltr' && document.documentElement.lang === 'en');
+  await assertNoHorizontalOverflow(page);
+  assert.equal(await page.locator('#result-count').textContent(), '5 configs');
+  await page.locator('[data-action="show-qr"]').first().click();
+  await page.waitForSelector('#qr-dialog[open] svg path');
+  const qrSize = await page.locator('#qr-box svg').evaluate(svg => svg.getBoundingClientRect().width);
+  assert.ok(qrSize >= 200, 'QR code must be large enough to scan');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#qr-box svg').count(), 0, 'QR is cleared when the dialog closes');
+  assert.ok(await page.locator('#copy-sub').isEnabled());
+  await page.reload({ waitUntil: 'networkidle' });
+  assert.equal(await page.evaluate(() => document.documentElement.dir), 'ltr', 'language persists');
+  await page.click('#lang-button');
+  await page.waitForFunction(() => document.documentElement.dir === 'rtl');
+  step('language switch, QR dialog, persistence');
 
   assert.deepEqual(external, [], 'external network requests detected');
   assert.deepEqual(mutations, [], 'non-GET network requests detected');

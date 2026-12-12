@@ -116,3 +116,19 @@
 - **بدون overflow افقی در ۳۲۰ پیکسل** — با و بدون نتایج — بررسی شد.
 - اصلاحات رابط: ویژگی‌های فیزیکی `left/right` → منطقی؛ `::placeholder` صریح؛ `touch-action: manipulation`؛ `overscroll-behavior: contain` روی دیالوگ‌ها؛ `content-visibility: auto` روی کارت‌ها (حفاظت از اسکرول در خروجی‌های بزرگ)؛ `text-wrap: balance` روی تیترها؛ `-webkit-tap-highlight-color: transparent`؛ دکمه‌های `tiny` از ۲۸ به ۳۲ پیکسل؛ `prefers-reduced-transparency` (حذف blur) و `forced-colors` (Windows High Contrast) اضافه شد؛ `theme.js` قبل از CSS اجرا می‌شود (حذف کامل پرش رنگ).
 - تقویت امنیتی رابط: حذف `'unsafe-inline'` از `style-src`، ماسک سهروجن در `redact`، و نگه‌داری لینک‌های ناقص داخلی به‌صورت JSON خام به‌جای شکست کل دیکود.
+
+## v2.0 decisions
+
+- **Filtering is data-driven.** The earlier DOM-hiding approach could show "nothing found" while matches existed
+  beyond the first page. Only matching configs are rendered, 40 at a time; cards are cached so an opened JSON
+  panel survives typing. Regression tests: `tests/dom.test.mjs`.
+- **Two languages, one source.** Persian is the source text; English is a lookup keyed by it (`src/i18n-en.ts`).
+  The switch flips `lang`/`dir`, retranslates the static page and re-renders dynamic UI. Stored messages stay
+  in Persian and are translated when displayed, so switching language never leaves stale text.
+- **Say what the file says.** Expiry, mobile-only rule, version and the creator's message are shown above the
+  configs, with an explicit note that the creator's signature is not independently verified. An expired file
+  gets a warning instead of a surprise later.
+- **QR on demand.** QR codes contain secrets, so they are drawn only when asked, always black on white for
+  scanner contrast (also in dark mode), and cleared when the dialog closes.
+- **Honest failure for locked files.** A file bound to a specific device or key says so in plain language and
+  states that this tool cannot bypass it, instead of a cryptic key error.

@@ -1,0 +1,72 @@
+name: Release Open NPV
+
+# Push a tag such as v2.0.0 (npm version 2.0.0 && git push --follow-tags) to publish a GitHub Release
+# with the source archive, the offline site bundle and SHA-256 checksums. No third-party actions,
+# no stored secrets: the built-in GITHUB_TOKEN is the only credential.
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write   # create the release and upload assets
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Tag must match package.json
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${version}"; exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Reproducible build timestamp
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "$GITHUB_ENV"
+
+      - name: Typecheck, tests, build and secret scan
+        run: npm run check
+
+      - name: Package release assets
+        run: |
+          set -eu
+          mkdir -p release
+          version=$(node -p "require('./package.json').version")
+          (cd site && zip -qr -X "../release/open-npv-site-${version}.zip" .)
+          cp site/source.zip "release/open-npv-source-${version}.zip"
+          (cd release && sha256sum * > SHA256SUMS.txt)
+          cat release/SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          version=$(node -p "require('./package.json').version")
+          notes=$(awk -v v="${version}" '$0 ~ "^## \\[" v "\\]" {f=1; next} f && /^## \[/ {exit} f' CHANGELOG.md)
+          gh release create "${GITHUB_REF_NAME}" release/* \
+            --title "Open NPV ${version}" \
+            --notes "${notes:-See CHANGELOG.md}" \
+            --verify-tag

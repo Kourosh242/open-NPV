@@ -1,0 +1,4 @@
+#!/bin/sh
+# Blocks commits that contain private keys, tokens, .env files or real configs.
+# Enable once per clone: npm run hooks
+exec node scripts/scan-secrets.mjs --staged

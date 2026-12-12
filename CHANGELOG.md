@@ -3,6 +3,65 @@
 All notable changes to Open NPV are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] — 2026-12-12
+
+A full audit-driven release: every verified defect from the audit is fixed and covered by a test, the
+interface is bilingual, and the delivery pipeline and key/secret handling are hardened.
+
+### Fixed
+- **Search and protocol filters no longer hide results.** Filtering ran on the rendered cards, so a match beyond
+  the first page of 40 produced an empty group, a false "nothing found" message and a copy button that still
+  copied the hidden matches. Filtering now works on the data: only matching configs are rendered (40 at a time),
+  and "show more" counts matches. Cards are cached, so expanded JSON panels survive typing.
+- **Raw-only configs are no longer collapsed into one row.** Several outbounds of one file that had no share link
+  shared the same root JSON and were de-duplicated to a single row (`dedupeKey`, used by both NPVT and the generic
+  extractor).
+- **BOM / blank lines before `NPVT1` and `NPVO1`.** Files saved by Notepad (UTF-8 BOM) or with leading blank
+  lines were rejected as "unknown format". Text containers are now normalised first; binary NPVS is never trimmed.
+- **Shadowsocks with explicit `network: tcp` / `security: none`** now gets a share link (extras such as `ws`
+  or TLS are still refused honestly).
+- **One broken `v2rayJson` string no longer aborts the whole file.** It becomes a raw-data row with a warning;
+  the remaining configs are extracted.
+- **Safe view now masks QUIC `key`, mKCP `seed`, obfs/auth passwords** in both JSON and links; the duplicated
+  masking code in the UI was removed in favour of the core `redactUri`.
+- **Shadowsocks-2022 links follow SIP002**: percent-encoded `method:password` userinfo instead of Base64 (older
+  ciphers keep Base64URL; both forms parse and validate, including the legacy whole-Base64 form).
+- **VMess links** write `tcp` for `raw` and `h2` for `http`, the vocabulary legacy clients understand.
+- **Reproducible builds.** `source.zip` carried build-time timestamps, so the offline-cache version changed on
+  every build and every deploy showed "new version ready". Archive entries are now sorted with a fixed mtime
+  (`SOURCE_DATE_EPOCH`, set from the commit in CI): identical sources give identical bytes.
+
+### Added
+- **English interface** with a one-click language switch (RTL ⇄ LTR), persisted locally. Core messages stay
+  language-neutral and are translated at display time; a test fails if any Persian string lacks an English entry.
+- **Compatibility warnings** for `allowInsecure` (removed in Xray 26 and current clients — use certificate
+  pinning `pcs`) and mKCP `seed`.
+- **File metadata panel** (NPVS): expiry (with an "expired" warning), issue date, mobile-network-only rule,
+  config version, attestation level and the creator's message — shown as plain text, with the note that the
+  creator's signature is not independently verified.
+- **QR code per share link**, generated locally (qrcode-generator, MIT) as SVG, cleared when the dialog closes.
+- **Subscription export**: copy the visible links as one Base64 text; `subscription.txt` is also added to the ZIP.
+- **Clearer message for device-locked (recipient-bound) files**, stating plainly that this tool has no way to
+  bypass such a lock.
+- `report.json` now records the real application version.
+
+### Security and delivery
+- `npm run scan:secrets`: dependency-free scanner (private keys, tokens, key files, credentials in URLs) with a
+  self-test; pre-commit hook (`npm run hooks`); `.gitignore` blocks key files, `.env`, `.npmrc` and real
+  `*.npvt/*.npvs/*.npvo` files (synthetic fixtures excepted).
+- Workflows: least privilege per job, `persist-credentials: false`, reproducible timestamp, integrity manifest
+  check (`SHA256SUMS.txt`), new **release** workflow (tag `vX.Y.Z` → GitHub Release with source, site bundle and
+  checksums, no third-party actions), **CodeQL** (`security-extended`), Dependabot, pull-request template.
+- `SECURITY.md` documents key/secret handling and the one-time repository settings.
+
+### Testing
+- 40 unit tests (27 existing + 13 new for the fixes, QR and translation coverage) and 9 DOM tests that run the
+  built app in jsdom (filter beyond page one, language switch, QR dialog, subscription copy, metadata panel,
+  masking of off-page cards). The Playwright suite gained a language/QR step.
+
+### Versioning
+- `package.json`, `package-lock.json`, footer, about dialog, ZIP report and NOTICE report **2.0.0**.
+
 ## [1.0.1] — 2026-11-12
 
 Deployment fix release. The 1.0.0 workflow could not go green, and GitHub Pages

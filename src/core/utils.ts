@@ -34,6 +34,17 @@ export function read16(bytes: Uint8Array, offset: number): number { return (byte
 export function read32(bytes: Uint8Array, offset: number): number {
   return ((bytes[offset]! << 24) | (bytes[offset + 1]! << 16) | (bytes[offset + 2]! << 8) | bytes[offset + 3]!) >>> 0;
 }
+/**
+ * Text containers (NPVT1, NPVO1) are often re-saved by editors that prepend a
+ * UTF-8 BOM or a blank line. Returns the bytes starting at the first
+ * meaningful character; binary containers are never trimmed.
+ */
+export function skipTextPrefix(bytes: Uint8Array): Uint8Array {
+  let i = 0;
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) i = 3;
+  while (i < bytes.length && i < 4096 && (bytes[i] === 0x20 || bytes[i] === 0x09 || bytes[i] === 0x0a || bytes[i] === 0x0d)) i++;
+  return i ? bytes.subarray(i) : bytes;
+}
 export function hasMagic(bytes: Uint8Array, magic: string): boolean {
   const m = utf8(magic);
   return bytes.length >= m.length && m.every((b, i) => bytes[i] === b);
@@ -111,15 +122,16 @@ export function port(value: Json | undefined): number {
 }
 export function unique(values: string[]): string[] { return [...new Set(values)]; }
 
-const secretKey = /^(password|passwd|pwd|id|uuid|secret|private.?key|short.?id|seed|ssh.?password|ssh.?username|username|auth|psk|token)$/i;
+const secretKey = /^(password|passwd|pwd|id|uuid|secret|private.?key|short.?id|seed|key|obfs.?password|auth.?password|ssh.?password|ssh.?username|username|auth|psk|token|pass.?phrase|user.?id)$/i;
+const secretQuery = ['sid', 'password', 'secret', 'token', 'pqv', 'ech', 'seed', 'key', 'psk', 'obfs-password', 'obfsPassword', 'auth'];
 const shareUri = /^(vless|vmess|trojan|ss):\/\//i;
-function redactUri(uri: string): string {
+export function redactUri(uri: string): string {
   const scheme = uri.split(':')[0]!.toLowerCase();
   if (scheme === 'vmess' || scheme === 'ss') return `${scheme}://••••••••••••••••••••••••`;
   try {
     const masked = uri.replace(/\/\/[^/@]+@/, '//••••••••@');
     const url = new URL(masked);
-    for (const key of ['sid', 'password', 'secret', 'token', 'pqv', 'ech']) if (url.searchParams.has(key)) url.searchParams.set(key, '••••');
+    for (const key of secretQuery) if (url.searchParams.has(key)) url.searchParams.set(key, '••••');
     return url.toString().replace(/%E2%80%A2/gi, '•');
   } catch { return `${scheme}://••••••••••••••••••••••••`; }
 }

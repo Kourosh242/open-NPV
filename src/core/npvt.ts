@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { DecodeResult } from './types.js';
-import { ensure, MAX_CONFIGS, object, parseJson, text, unbase64, unique } from './utils.js';
+import { ensure, MAX_CONFIGS, object, parseJson, skipTextPrefix, text, unbase64, unique } from './utils.js';
 import { whiteboxCTR } from './whitebox.js';
-import { extractConfigurations } from './convert.js';
+import { dedupeKey, extractConfigurations } from './convert.js';
 
 function decodeToken(token: string): Uint8Array {
   const value = token.trim();
@@ -13,7 +13,7 @@ function decodeToken(token: string): Uint8Array {
 }
 
 export function decodeNPVT(bytes: Uint8Array): DecodeResult {
-  const input = text(bytes).replace(/^\uFEFF/, '').trim();
+  const input = text(skipTextPrefix(bytes)).trim();
   ensure(input.startsWith('NPVT1'), 'FORMAT', 'شناسهٔ NPVT1 در ابتدای فایل موجود نیست.');
   const body = input.slice(5).trim();
   ensure(body.length > 0, 'EMPTY', 'فایل NPVT خالی است.');
@@ -38,7 +38,7 @@ export function decodeNPVT(bytes: Uint8Array): DecodeResult {
     if (lockMetadata) continue;
     const parsed = extractConfigurations(root);
     for (const config of parsed) {
-      const key = config.uri || JSON.stringify(config.raw);
+      const key = dedupeKey(config);
       if (!seen.has(key)) { seen.add(key); configs.push(config); }
     }
     ensure(configs.length <= MAX_CONFIGS, 'LIMIT', 'تعداد کانفیگ‌ها بیش از حد مجاز است.');

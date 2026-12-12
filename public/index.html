@@ -52,6 +52,9 @@
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></symbol>
   <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 13l9 5 9-5M3 17l9 5 9-5"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+  <symbol id="i-qr" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h3v3h-3zM20 14v.01M14 20h3m3 0v.01M20 17v.01"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
 </defs></svg>
 
 <a class="skip-link" href="#workspace">رفتن به ابزار</a>
@@ -71,6 +74,7 @@
     <div class="header-actions">
       <a class="icon-button" href="https://github.com/Kourosh242/open-NPV" target="_blank" rel="noopener noreferrer" aria-label="کد منبع روی GitHub" title="کد منبع روی GitHub"><svg class="icon"><use href="#i-github"/></svg></a>
       <button id="install-button" class="button small ghost" type="button" hidden aria-label="نصب Open NPV روی دستگاه"><svg class="icon"><use href="#i-download"/></svg><span>نصب</span></button>
+      <button id="lang-button" class="button small ghost lang-button" type="button" aria-label="Switch language"><svg class="icon"><use href="#i-globe"/></svg><span id="lang-label" dir="ltr">EN</span></button>
       <button id="theme-button" class="icon-button" type="button" aria-label="تغییر پوسته" title="تغییر پوسته"><svg class="icon"><use href="#i-sun"/></svg></button>
     </div>
   </div>
@@ -175,6 +179,7 @@
         <div class="batch-actions">
           <button id="copy-all" class="button small primary" type="button"><svg class="icon"><use href="#i-copy"/></svg><span class="btn-label">کپی لینک‌ها</span><b id="copy-count" class="count-pill"></b></button>
           <button id="download-all" class="button small secondary" type="button"><svg class="icon"><use href="#i-download"/></svg><span>دانلود ZIP</span></button>
+          <button id="copy-sub" class="button small ghost" type="button" title="همهٔ لینک‌ها در یک متن Base64 برای وارد کردن به‌عنوان اشتراک"><svg class="icon"><use href="#i-list"/></svg><span class="btn-label">کپی اشتراک</span></button>
           <button id="clear-button" class="button small danger-ghost" type="button"><svg class="icon"><use href="#i-trash"/></svg>پاک‌سازی</button>
         </div>
         <p id="toolbar-note" class="toolbar-note">نمایش امن فعال است؛ کپی و دانلود همیشه خروجی کامل می‌دهند.</p>
@@ -228,7 +233,7 @@
       <button class="text-button" type="button" data-dialog="about-dialog">پروانه و منابع</button>
     </div>
   </div>
-  <div class="container footer-meta"><span dir="ltr">AGPL-3.0-only</span><span>بدون تله‌متری · بدون آپلود</span><span dir="ltr">v1.0.1</span></div>
+  <div class="container footer-meta"><span dir="ltr">AGPL-3.0-only</span><span>بدون تله‌متری · بدون آپلود</span><span dir="ltr" id="footer-version">v2.0.0</span></div>
 </footer>
 
 <div id="mobile-bar" class="mobile-bar" hidden>
@@ -242,8 +247,9 @@
   <div class="dialog-heading"><h2 id="privacy-title">حریم خصوصی، به‌صورت فنی</h2><button class="icon-button" type="button" data-close aria-label="بستن"><svg class="icon"><use href="#i-x"/></svg></button></div>
   <ul class="privacy-list">
     <li>فایل‌ها با File API و در Web Worker پردازش می‌شوند؛ هیچ درخواست آپلودی وجود ندارد.</li>
-    <li>کانفیگ، گذرواژه و خروجی در localStorage، IndexedDB یا Cache API ذخیره نمی‌شوند. فقط انتخاب پوسته ذخیره می‌شود.</li>
+    <li>کانفیگ، گذرواژه و خروجی در localStorage، IndexedDB یا Cache API ذخیره نمی‌شوند. فقط انتخاب پوسته و زبان ذخیره می‌شود.</li>
     <li>کش آفلاین فقط فایل‌های خود برنامه را نگه می‌دارد. آنالیتیکس، تبلیغات، فونت خارجی و CDN نداریم.</li>
+    <li>کد QR روی همین دستگاه و بدون هیچ سرویس بیرونی ساخته می‌شود.</li>
     <li>«پاک‌سازی» نتایج را حذف و پردازشگر را متوقف می‌کند. صفر کردن قطعی همهٔ کپی‌های حافظه در مرورگر قابل تضمین نیست.</li>
     <li>خروجی دانلودشده و متن کپی‌شده می‌توانند محرمانه باشند؛ آن‌ها را جای مطمئن نگه دار.</li>
     <li>فایل را فقط وقتی پردازش کن که مالک آن هستی یا اجازهٔ بررسی داری.</li>
@@ -253,7 +259,7 @@
 
 <dialog id="about-dialog" aria-labelledby="about-title">
   <div class="dialog-heading"><h2 id="about-title">کد منبع و قدردانی</h2><button class="icon-button" type="button" data-close aria-label="بستن"><svg class="icon"><use href="#i-x"/></svg></button></div>
-  <p>Open NPV نسخهٔ ۱٫۰٫۱ — نرم‌افزار آزاد با پروانهٔ AGPL-3.0-only. سازنده: <a href="https://github.com/Kourosh242" target="_blank" rel="noopener noreferrer">Kourosh242</a>.</p>
+  <p>Open NPV نسخهٔ <span id="app-version" dir="ltr"></span> — نرم‌افزار آزاد با پروانهٔ AGPL-3.0-only. سازنده: <a href="https://github.com/Kourosh242" target="_blank" rel="noopener noreferrer">Kourosh242</a>.</p>
   <p>هستهٔ بازگشایی، برگردان TypeScript از پیاده‌سازی Pantegnos با ذکر نسخهٔ ثابت منبع است. الگوریتم‌های عمومی از Noble و فشرده‌سازی ZIP از fflate استفاده می‌کنند. فونت وزیرمتن با پروانهٔ SIL OFL به‌صورت محلی بارگذاری می‌شود.</p>
   <div class="source-links">
     <a class="button secondary" href="./source.zip" download><svg class="icon"><use href="#i-download"/></svg>سورس همین نسخه</a>
@@ -267,6 +273,13 @@
   <div class="dialog-heading"><h2 id="update-title">به‌روزرسانی نسخه</h2><button class="icon-button" type="button" data-close aria-label="بستن"><svg class="icon"><use href="#i-x"/></svg></button></div>
   <p>نسخهٔ جدید آماده است. با به‌روزرسانی، صفحه دوباره بارگذاری می‌شود و <strong>نتایج فعلی پاک می‌شوند</strong>. اگر خروجی لازم داری، اول کپی یا دانلود کن.</p>
   <div class="dialog-actions"><button id="confirm-update" class="button primary" type="button">به‌روزرسانی کن</button><button class="button ghost" type="button" data-close>بعداً</button></div>
+</dialog>
+
+<dialog id="qr-dialog" aria-labelledby="qr-title">
+  <div class="dialog-heading"><h2 id="qr-title">کد QR لینک اشتراک</h2><button class="icon-button" type="button" data-close aria-label="بستن"><svg class="icon"><use href="#i-x"/></svg></button></div>
+  <p id="qr-name" class="qr-name"></p>
+  <div id="qr-box" class="qr-box" dir="ltr" role="img" aria-label="کد QR لینک اشتراک"></div>
+  <p class="qr-note">این کد شامل اطلاعات محرمانهٔ اتصال است؛ فقط برای اسکن با دستگاه خودت نمایش بده. کد روی همین دستگاه ساخته شده است.</p>
 </dialog>
 
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
