@@ -11,7 +11,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Kourosh242/open-NPV/actions/workflows/deploy.yml"><img alt="Deploy" src="https://github.com/Kourosh242/open-NPV/actions/workflows/deploy.yml/badge.svg"></a>
   <img alt="License" src="https://img.shields.io/badge/license-AGPL--3.0--only-blue">
   <a href="https://github.com/Kourosh242/open-NPV/actions/workflows/codeql.yml"><img alt="CodeQL" src="https://github.com/Kourosh242/open-NPV/actions/workflows/codeql.yml/badge.svg"></a>
   <img alt="Version" src="https://img.shields.io/badge/version-2.0.0-6ee7b7">
