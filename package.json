@@ -47,7 +47,7 @@
     "hooks": "node scripts/install-hooks.mjs"
   },
   "dependencies": {
-    "@noble/ciphers": "1.3.0",
+    "@noble/ciphers": "2.5.0",
     "@noble/hashes": "1.8.0",
     "fflate": "0.8.3",
     "qrcode-generator": "2.0.4"
