@@ -18,7 +18,9 @@ const bundle = async (entry, name, define = {}) => {
 };
 const core = await bundle('src/core/index.ts', 'core.cjs');
 const i18n = await bundle('src/i18n.ts', 'i18n.cjs');
-const html = readFileSync('site/index.html', 'utf8').replace(/<script[^>]*><\/script>/g, '');
+const htmlDom = new JSDOM(readFileSync('site/index.html', 'utf8'));
+htmlDom.window.document.querySelectorAll('script').forEach(node => node.remove());
+const html = htmlDom.serialize();
 const appJs = readFileSync('site/app.js', 'utf8');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
