@@ -18,7 +18,16 @@ const bundle = async (entry, name, define = {}) => {
 };
 const core = await bundle('src/core/index.ts', 'core.cjs');
 const i18n = await bundle('src/i18n.ts', 'i18n.cjs');
-const html = readFileSync('site/index.html', 'utf8').replace(/<script[^>]*><\/script>/g, '');
+const stripEmptyScriptTags = input => {
+  let previous;
+  let current = input;
+  do {
+    previous = current;
+    current = current.replace(/<script[^>]*><\/script>/g, '');
+  } while (current !== previous);
+  return current;
+};
+const html = stripEmptyScriptTags(readFileSync('site/index.html', 'utf8'));
 const appJs = readFileSync('site/app.js', 'utf8');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
